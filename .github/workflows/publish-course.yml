@@ -1,0 +1,84 @@
+name: Publish English Logic at the short address
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: short-course-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Fetch public course source
+        uses: actions/checkout@v4
+        with:
+          repository: irinaanokhinaone/English-Logic-diemoviersiia-2-GET
+          ref: main
+          path: course
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check whether the published course changed
+        id: revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git -C course rev-parse HEAD)"
+          prior="$(curl -fsS --max-time 10 "https://irinaanokhinaone.github.io/course-source-revision.txt" || true)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" != "$prior" ] || [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and verify the course
+        if: steps.revision.outputs.changed == 'true'
+        working-directory: course
+        shell: bash
+        env:
+          COURSE_REVISION: ${{ steps.revision.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install Pillow
+          mkdir -p site
+          python3 build/build_site.py
+          python3 build/subscription.py
+          python3 build/audio_links.py
+          test -s site/index.html
+          for i in 1 2 3 4 5; do
+            test -s "site/lesson-$i/index.html"
+            grep -Fq "lesson-$i/" site/index.html
+          done
+
+          printf '%s\n' "$COURSE_REVISION" > site/course-source-revision.txt
+
+      - name: Configure GitHub Pages
+        if: steps.revision.outputs.changed == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Package website
+        if: steps.revision.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          name: course-pages-${{ github.run_attempt }}
+          path: course/site
+
+      - name: Publish website
+        id: deploy
+        if: steps.revision.outputs.changed == 'true'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: course-pages-${{ github.run_attempt }}
